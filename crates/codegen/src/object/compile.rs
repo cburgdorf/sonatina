@@ -408,6 +408,21 @@ fn compile_section(
         }
     }
 
+    // The trailer isn't referenced by code, so it isn't in the work module.
+    let trailer = match section.trailer {
+        Some(gv) => {
+            super::data::encode_gv_initializer_to_bytes(&program.module.ctx, gv).map_err(|e| {
+                vec![ObjectCompileError::InvalidGlobalForData {
+                    object: object_name.clone(),
+                    section: section_name.clone(),
+                    gv,
+                    reason: format!("{e:?}"),
+                }]
+            })?
+        }
+        None => Vec::new(),
+    };
+
     let artifact = {
         let _span = trace_span!(
             "sonatina.codegen.object.link_section",
@@ -421,6 +436,7 @@ fn compile_section(
             object_name,
             &data,
             &embeds,
+            &trailer,
             section_name,
             opts,
         )
@@ -642,6 +658,106 @@ object @Contract {
         expect_contains_u32(&runtime.bytes, blob.size);
         expect_contains_u32(&init.bytes, embed.offset);
         expect_contains_u32(&init.bytes, embed.size);
+    }
+
+    #[test]
+    fn compile_object_places_the_trailer_after_data_and_embeds() {
+        let source = r#"
+target = "evm-ethereum-osaka"
+
+global public const [i8; 3] $blob = [1, 2, 3];
+global public const [i8; 4] $meta = [-95, 100, 0, 4];
+
+func public %child() {
+    block0:
+        evm_return 0.i256 0.i256;
+}
+
+func public %runtime() {
+    block0:
+        v0.i256 = sym_addr $blob;
+        v1.i256 = sym_addr &child;
+        v2.i256 = sym_size .;
+        mstore 0.i256 v0 i256;
+        mstore 32.i256 v1 i256;
+        mstore 64.i256 v2 i256;
+        evm_return 0.i256 96.i256;
+}
+
+func public %init() {
+    block0:
+        v0.i256 = sym_addr &runtime;
+        v1.i256 = sym_size &runtime;
+        mstore 0.i256 v0 i256;
+        mstore 32.i256 v1 i256;
+        evm_return 0.i256 64.i256;
+}
+
+object @Contract {
+  section init {
+    entry %init;
+    embed .runtime as &runtime;
+  }
+  section runtime {
+    entry %runtime;
+    trailer $meta;
+    data $blob;
+    embed .child as &child;
+  }
+  section child {
+    entry %child;
+  }
+}
+"#;
+        let parsed = parse_module(source).unwrap();
+        assert!(
+            ModuleWriter::new(&parsed.module)
+                .dump_string()
+                .contains("trailer $meta;")
+        );
+        let artifact = compile_fixture(
+            source,
+            "Contract",
+            &compile_opts(
+                PushWidthPolicy::Push4,
+                true,
+                true,
+                VerifierConfig::for_level(VerificationLevel::Standard),
+            ),
+        );
+
+        let trailer = [0xa1, 0x64, 0x00, 0x04];
+        let init = section(&artifact, "init");
+        let runtime = section(&artifact, "runtime");
+        let child = section(&artifact, "child");
+        let len = runtime.bytes.len() as u32;
+
+        // The trailer comes last, after the embedded child section.
+        assert!(runtime.bytes.ends_with(&trailer));
+        let child_embed = runtime
+            .symtab
+            .iter()
+            .find_map(|(sym, def)| matches!(sym, SymbolId::Embed(_)).then_some(def))
+            .expect("child embed symbol missing");
+        assert_eq!(child_embed.size as usize, child.bytes.len());
+        assert_eq!(
+            child_embed.offset + child_embed.size,
+            len - trailer.len() as u32
+        );
+
+        // The section's size, which its code sees, includes the trailer.
+        let current = runtime
+            .symtab
+            .get(&SymbolId::CurrentSection)
+            .expect("current-section symbol missing");
+        assert_eq!(current.size, len);
+        expect_contains_u32(&runtime.bytes, len);
+
+        // Embedding the section embeds its trailer.
+        assert!(init.bytes.ends_with(runtime.bytes.as_slice()));
+        let observability = runtime.observability.as_ref().expect("observability");
+        assert_eq!(observability.trailer_bytes, trailer.len() as u32);
+        assert_eq!(observability.section_bytes, len);
     }
 
     #[test]

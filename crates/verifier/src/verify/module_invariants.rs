@@ -224,6 +224,7 @@ pub(super) fn collect_module_invariants(
             }
 
             let mut entry_count = 0usize;
+            let mut trailer_count = 0usize;
             let mut entry = None;
             let mut include_funcs = Vec::new();
             let mut include_set = FxHashSet::default();
@@ -315,14 +316,20 @@ pub(super) fn collect_module_invariants(
                             include_funcs.push(*func);
                         }
                     }
-                    Directive::Data(gv) => {
+                    Directive::Data(gv) | Directive::Trailer(gv) => {
+                        let kind = if matches!(directive, Directive::Trailer(_)) {
+                            trailer_count += 1;
+                            "trailer"
+                        } else {
+                            "data"
+                        };
                         let Some(gv_data) =
                             module.ctx.with_gv_store(|store| store.get(*gv).cloned())
                         else {
                             report.push(
                                 Diagnostic::error(
                                     DiagnosticCode::InvalidGlobalRef,
-                                    "object data directive references unknown global",
+                                    format!("object {kind} directive references unknown global"),
                                     Location::Object {
                                         name: object_name.clone(),
                                         section: Some(section_name.clone()),
@@ -343,7 +350,9 @@ pub(super) fn collect_module_invariants(
                             report.push(
                                 Diagnostic::error(
                                     DiagnosticCode::StructuralInvariantViolation,
-                                    "object data directive references non-encodable global data",
+                                    format!(
+                                        "object {kind} directive references non-encodable global data"
+                                    ),
                                     Location::Object {
                                         name: object_name.clone(),
                                         section: Some(section_name.clone()),
@@ -451,6 +460,19 @@ pub(super) fn collect_module_invariants(
                     Diagnostic::error(
                         DiagnosticCode::StructuralInvariantViolation,
                         "section has multiple entry directives",
+                        Location::Object {
+                            name: object_name.clone(),
+                            section: Some(section_name.clone()),
+                        },
+                    ),
+                    cfg.max_diagnostics,
+                );
+            }
+            if trailer_count > 1 {
+                report.push(
+                    Diagnostic::error(
+                        DiagnosticCode::StructuralInvariantViolation,
+                        "section has multiple trailer directives",
                         Location::Object {
                             name: object_name.clone(),
                             section: Some(section_name.clone()),
