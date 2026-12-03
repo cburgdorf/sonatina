@@ -381,7 +381,7 @@ pub(crate) fn link_section(
             };
 
             let lowering = if opts.emit_lowering {
-                record_section_lowering(prepared, &layout, &symtab)
+                record_section_lowering(prepared, &layout, &symtab, trailer)
             } else {
                 None
             };
@@ -485,9 +485,10 @@ fn build_section_symtab<Op>(
         symtab.insert(SymbolId::Embed(symbol.clone()), SymbolDef { offset, size });
     }
 
-    let section_size = cursor
-        .checked_add(checked_u32(trailer.len())?)
-        .ok_or_else(|| "trailer offset overflow".to_string())?;
+    let section_size = u32::try_from(trailer.len())
+        .ok()
+        .and_then(|trailer_size| cursor.checked_add(trailer_size))
+        .ok_or_else(|| "trailer size overflow".to_string())?;
     symtab.insert(
         SymbolId::CurrentSection,
         SymbolDef {

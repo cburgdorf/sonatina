@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use super::lowering::SectionLowering;
 
-pub const OBSERVABILITY_SCHEMA_VERSION: &str = "0.3.0";
+pub const OBSERVABILITY_SCHEMA_VERSION: &str = "0.4.0";
 
 /// The owner of a PC-map range.
 ///
